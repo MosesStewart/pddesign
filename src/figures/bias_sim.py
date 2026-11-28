@@ -21,8 +21,8 @@ plt.rcParams.update({
 })
 
 def main():
-    outdir = 'output/figures'
-    Y, W, D, Z, U = sim_biased(model_0, ndraws = 2000, seed = 1)
+    outdir = "C:/Users/moses/Downloads"
+    Y, W, D, Z, U = sim_biased(model_0, ndraws = 1000, seed = 1)
     
     model = rdd(Y, D, cutoff = 0.0, device = 'cuda', kernel = 'triangle')#, bandwidth = [0.50, 0.50])
     res_rdd = model.fit()
@@ -48,25 +48,25 @@ def _add_side_brackets(ax, res, color, x_offset_neg=-0.2, x_offset_pos=0.2,
         xb = cutoff + x_offset_pos
         lo, hi, est = res.left_ci_pos, res.right_ci_pos, res.est_pos
         ax.plot([xb, xb], [lo, hi],
-                color=pos_color, linewidth=1.5, solid_capstyle='butt', zorder=5)
-        ax.plot([xb - cap, xb + cap], [lo, lo], color=pos_color, linewidth=1.5, zorder=5)
-        ax.plot([xb - cap, xb + cap], [hi, hi], color=pos_color, linewidth=1.5, zorder=5)
+                color=pos_color, linewidth=2, solid_capstyle='butt', zorder=5)
+        ax.plot([xb - cap, xb + cap], [lo, lo], color=pos_color, linewidth=2, zorder=5)
+        ax.plot([xb - cap, xb + cap], [hi, hi], color=pos_color, linewidth=2, zorder=5)
         ax.plot([cutoff, xb], [est, lo],
-                color=pos_color, linewidth=0.8, linestyle=':', alpha=0.7, zorder=4)
+                color=pos_color, linewidth=1, linestyle=':', alpha=0.7, zorder=4)
         ax.plot([cutoff, xb], [est, hi],
-                color=pos_color, linewidth=0.8, linestyle=':', alpha=0.7, zorder=4)
+                color=pos_color, linewidth=1, linestyle=':', alpha=0.7, zorder=4)
 
     if show_neg:
         xb = cutoff + x_offset_neg
         lo, hi, est = res.left_ci_neg, res.right_ci_neg, res.est_neg
         ax.plot([xb, xb], [lo, hi],
-                color=neg_color, linewidth=1.5, solid_capstyle='butt', zorder=5)
-        ax.plot([xb - cap, xb + cap], [lo, lo], color=neg_color, linewidth=1.5, zorder=5)
-        ax.plot([xb - cap, xb + cap], [hi, hi], color=neg_color, linewidth=1.5, zorder=5)
+                color=neg_color, linewidth=2, solid_capstyle='butt', zorder=5)
+        ax.plot([xb - cap, xb + cap], [lo, lo], color=neg_color, linewidth=2, zorder=5)
+        ax.plot([xb - cap, xb + cap], [hi, hi], color=neg_color, linewidth=2, zorder=5)
         ax.plot([cutoff, xb], [est, lo],
-                color=neg_color, linewidth=0.8, linestyle=':', alpha=0.7, zorder=4)
+                color=neg_color, linewidth=1, linestyle=':', alpha=0.7, zorder=4)
         ax.plot([cutoff, xb], [est, hi],
-                color=neg_color, linewidth=0.8, linestyle=':', alpha=0.7, zorder=4)
+                color=neg_color, linewidth=1, linestyle=':', alpha=0.7, zorder=4)
 
 
 def plot_res(rres, pres, Y, D, fn):
@@ -79,12 +79,12 @@ def plot_res(rres, pres, Y, D, fn):
 
     fig, ax = plt.subplots()
     ax.scatter(D, Y, s=5, c='#eeeeee')
-    ax.plot(x1, fn(x1), color = "#1a9c6f", label = 'True', linewidth = 2)
-    ax.plot(x2, fn(x2), color = "#1a9c6f", linewidth = 2)
-    ax.plot(x1, rres.predict(x1), color='#7393b3', label='RDD', linewidth=2)
-    ax.plot(x2, rres.predict(x2), color='#7393b3', linewidth=2)
-    ax.plot(x1, pres.predict(x1), color='#424952', label='PDD', linewidth=2)
-    ax.plot(x2, pres.predict(x2) + 0.02, color='#424952', linewidth=2)
+    ax.plot(x1, fn(x1), color = "#1a9c6f", label = 'True', linewidth = 3)
+    ax.plot(x2, fn(x2), color = "#1a9c6f", linewidth = 3)
+    ax.plot(x1, rres.predict(x1), color='#7393b3', label='RDD', linewidth=3)
+    ax.plot(x2, rres.predict(x2), color='#7393b3', linewidth=3)
+    ax.plot(x1, pres.predict(x1), color='#424952', label='PDD', linewidth=3)
+    ax.plot(x2, pres.predict(x2) + 0.02, color='#424952', linewidth=3)
 
     # Bandwidth marker lines
     ax.axvline(cutoff - bw_neg, color='#bbbbbb', linewidth=0.8, linestyle=':', zorder=4)
@@ -100,7 +100,7 @@ def plot_res(rres, pres, Y, D, fn):
     ax.vlines(x=cutoff, ymin=-1.5, ymax=1.5, color='#000000', alpha=0.3, linestyle=(0, (8, 8)))
     ax.legend(loc='upper left')
     ax.set_xlabel('D')
-    ax.set_ylabel('$\\tilde{\\mu}_{0}(D)$')
+    ax.set_ylabel('Y')
     ax.set_xlim(cutoff - bw_neg - 1, cutoff + bw_pos + 1)
     ax.set_xlim(-1, 1)
     ax.set_ylim(-1.35, 1.35)

@@ -12,12 +12,12 @@ def main():
     TEs = {'0': 1, '1': 0.550595 - 0.443452, '2': 0.375062 - 3.590380, '3': 0}
     DGPs = {'no_confounding': sim_unbiased, 'confounding': sim_biased}
     band_nsims = 10
-    nsims = 400
+    nsims = 1000
     
     for dgp in DGPs.keys():
         rows = []
         for n in ns:
-            row = pd.DataFrame({'$\\tilde{\\mu}_{j}(\\cdot) = $': f'n = {n}', 'bias': '', 'Coverage': '', 'Length$': '',  '$h_{n, -}$': '', '$h_{n, +}$': '',
+            row = pd.DataFrame({'$\\tilde{\\mu}_{j}(\\cdot) = $': f'n = {n}', 'Bias': '', 'Coverage': '', 'Length': '',  '$h_{n, -}$': '', '$h_{n, +}$': '',
                                 'bias\\vphantom{l}': '', 'Coverage\\vphantom{l}': '', 'Length\\vphantom{l}': '', '$h_{n, -}$\\vphantom{l}': '', '$h_{n, +}$\\vphantom{l}': ''}, index = [0])
             rows.append(row.set_index('$\\tilde{\\mu}_{j}(\\cdot) = $'))
             for model in models.keys():
@@ -45,7 +45,6 @@ def main():
                         band_neg_rdd.append(res_rdd.bandwidth['-'])
                     else:
                         reps += 1
-                    print(successes, reps)
                 
                 band_pdd = [np.mean(band_neg_pdd), np.mean(band_pos_pdd)]
                 band_rdd = [np.mean(band_neg_rdd), np.mean(band_pos_rdd)]
