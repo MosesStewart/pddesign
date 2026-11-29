@@ -248,13 +248,29 @@ class rdd:
         self.gen = torch.Generator(device = device).manual_seed(seed)
         self.M = self.n * int(log(self.n))
         self.I, self.J = self.__sample_perms(self.n, self.M, self.device, self.gen)
+        self.M = int(self.I.shape[0])
 
     def __sample_perms(self, n: int, nsamples: int, device = 'cpu', gen = torch.Generator()) -> torch.Tensor:
-        # random set of permutations when computing mean of edgeworth terms
+        # Random set of ordered pairs (i, j), i != j, used to compute means of the edgeworth terms.
+        # Equivalent to taking the first `nsamples` entries of a random permutation of all N = n(n-1)
+        # pairs, but without materialising that permutation (8N bytes, i.e. terabytes for large n).
         N = n * (n - 1)
         nsamples = min(nsamples, N)
 
-        k = torch.randperm(N, device = device, dtype = torch.int64, generator = gen)[:nsamples] 
+        if N <= max(4 * nsamples, 10**7):
+            # small problem (or most pairs needed): a full permutation is cheap
+            k = torch.randperm(N, device = device, dtype = torch.int64, generator = gen)[:nsamples]
+        else:
+            # nsamples << N: draw pair indices with replacement, drop repeats, top up until there are
+            # nsamples distinct ones, then shuffle. The result is a uniformly random size-nsamples
+            # subset of the N pairs in random order, as with the randperm branch.
+            k = torch.empty(0, device = device, dtype = torch.int64)
+            while k.numel() < nsamples:
+                ndraw = nsamples - k.numel() + nsamples // 100 + 1
+                draw = torch.randint(0, N, (ndraw,), device = device, dtype = torch.int64, generator = gen)
+                k = torch.unique(torch.cat([k, draw]))
+            k = k[torch.randperm(k.numel(), device = device, generator = gen)[:nsamples]]
+
         I = k // (n - 1)
         jp = k % (n - 1)
         J = jp + (jp >= I).to(torch.int32)
@@ -290,10 +306,10 @@ class rdd:
         self.Γ_5 = {'+': (1 / self.n) * (self.R_5['+'].T * self.𝛿['+'].T) @ self.R_5['+'], '-': (1 / self.n) * (self.R_5['-'].T * self.𝛿['-'].T) @ self.R_5['-']}
         self.Γ_5_inv = {'+': torch.linalg.pinv(self.Γ_5['+']), '-': torch.linalg.pinv(self.Γ_5['-'])}
 
-        self.B_2β = {'+': self.Γ_2_inv['+'] @ (self.R_2['+'].T * self.𝛿['+'].T) / self.n @ self.Y,
-                  '-': self.Γ_2_inv['-'] @ (self.R_2['-'].T * self.𝛿['-'].T) / self.n @ self.Y}
-        self.H_1β = {'+': self.Γ_1_inv['+'] @ (self.R_1['+'].T * self.𝜔['+'].T) / self.n @ self.Y,
-                  '-': self.Γ_1_inv['-'] @ (self.R_1['-'].T * self.𝜔['-'].T) / self.n @ self.Y}
+        self.B_2β = {'+': self.Γ_2_inv['+'] @ ((self.R_2['+'] * self.𝛿['+']).T @ self.Y) / self.n,
+                  '-': self.Γ_2_inv['-'] @ ((self.R_2['-'] * self.𝛿['-']).T @ self.Y) / self.n}
+        self.H_1β = {'+': self.Γ_1_inv['+'] @ ((self.R_1['+'] * self.𝜔['+']).T @ self.Y) / self.n,
+                  '-': self.Γ_1_inv['-'] @ ((self.R_1['-'] * self.𝜔['-']).T @ self.Y) / self.n}
         self.ε = {'+': (self.Y - self.R_1['+'] @ self.H_1β['+']),  # (n, 1)
                   '-': (self.Y - self.R_1['-'] @ self.H_1β['-'])}  # (n, 1)
         self.σ = {'+': (self.Y - self.R_2['+'] @ self.B_2β['+']).abs(),  # (n, 1)
@@ -304,54 +320,57 @@ class rdd:
         self.v_rbc = {'+': torch.sqrt((self.h['+'] / self.n) * torch.sum(self.P_bc['+'][0, :]**2 * self.σ['+'].flatten()**2)),
                       '-': torch.sqrt((self.h['-'] / self.n) * torch.sum(self.P_bc['-'][0, :]**2 * self.σ['-'].flatten()**2))}
 
-    def __build_edgeworth_terms(self):
-        # Storing edgeworth terms as 2d vectors
-        M, I, J = self.M, self.I, self.J
-        
-        self.ℓ_0_us = {'+': self.h['+'] * self.𝜔['+'] * torch.bmm((self.e_0.T @ self.Γ_1_inv['+']).expand(self.n, -1, -1), self.R_1['+'].unsqueeze(2)).squeeze(2),
-                       '-': self.h['-'] * self.𝜔['-'] * torch.bmm((self.e_0.T @ self.Γ_1_inv['-']).expand(self.n, -1, -1), self.R_1['-'].unsqueeze(2)).squeeze(2)} # (n x 1)
-        self.ℓ_0_bc = {'+': self.ℓ_0_us['+'] - self.b['+'] * (self.h['+']/self.b['+'])**2 * self.𝛿['+'] *\
-                            torch.bmm((self.e_0.T @ self.Γ_1_inv['+'] @ self.Λ_1['+'] @ self.e_2.T @ self.Γ_2_inv['+']).expand(self.n, -1 , -1), self.R_2['+'].unsqueeze(2)).squeeze(2),
-                       '-': self.ℓ_0_us['-'] - self.b['-'] * (self.h['-']/self.b['-'])**2 * self.𝛿['-'] *\
-                            torch.bmm((self.e_0.T @ self.Γ_1_inv['-'] @ self.Λ_1['-'] @ self.e_2.T @ self.Γ_2_inv['-']).expand(self.n, -1 , -1), self.R_2['-'].unsqueeze(2)).squeeze(2)} # (n x 1)
-        
-        def build_ℓ_1_us(sn, I: torch.Tensor, J: torch.Tensor):
-            M = I.shape[0]
-            𝜔RRT = self.𝜔[sn].flatten()[J].view(-1, 1, 1) * torch.bmm(self.R_1[sn][J, :].unsqueeze(2), self.R_1[sn][J, :].unsqueeze(2).mT)
-            term1 = torch.bmm((self.e_0.T @ self.Γ_1_inv[sn]).expand(M, -1, -1), self.Γ_1[sn].expand(M, -1, -1) - 𝜔RRT)
-            term2 = torch.bmm(term1, self.Γ_1_inv[sn].expand(M, -1, -1))
-            term3 = torch.bmm(term2, self.R_1[sn][J, :].unsqueeze(2))
-            ℓ_1_us = self.h[sn]**2 * self.𝜔[sn][I, :] * term3.squeeze(2)
-            return ℓ_1_us
-        
-        def build_ℓ_1_bc(sn, I: torch.Tensor, J: torch.Tensor):
-            M = I.shape[0]
-            ℓ_1_us = build_ℓ_1_us(sn, I, J)
-            Dm, Ih = (self.D - self.cutoff), 1/self.h[sn]
-            
-            𝜔RRT = self.𝜔[sn].flatten()[J].view(-1, 1, 1) * torch.bmm(self.R_1[sn][J, :].unsqueeze(2), self.R_1[sn][J, :].unsqueeze(2).mT)
-            term1a = self.h[sn] * torch.bmm(self.Γ_1[sn].expand(M, -1, -1) - 𝜔RRT, (self.Γ_1_inv[sn] @ self.Λ_1[sn] @ self.e_2.T).expand(M, -1, -1))
-            
-            𝜔RD2 = self.𝜔[sn].flatten()[J].view(-1, 1, 1) * torch.bmm(self.R_1[sn][J, :].unsqueeze(2), ((Dm * Ih)**2)[I, :].unsqueeze(2))
-            E𝜔RD2 = torch.mean(𝜔RD2, dim = 0)
-            term1b = self.h[sn] * torch.bmm(𝜔RD2 - E𝜔RD2.expand(M, -1, -1), self.e_2.T.expand(M, -1, -1))
-            
-            𝛿RRT = self.𝛿[sn].flatten()[J].view(-1, 1, 1) * torch.bmm(self.R_2[sn][J, :].unsqueeze(2), self.R_2[sn][J, :].unsqueeze(2).mT)
-            term1c = self.b[sn] * torch.bmm((self.Λ_1[sn] @ self.e_2.T @ self.Γ_2_inv[sn]).expand(M, -1, -1), self.Γ_2[sn].expand(M, -1, -1) - 𝛿RRT)
-            
-            term1 = torch.bmm((self.e_0.T @ self.Γ_1_inv[sn]).expand(M, -1, -1), term1a + term1b + term1c)
-            term2 = torch.bmm(term1, self.Γ_2_inv[sn].expand(M, -1, -1))
-            term3 = torch.bmm(term2, self.R_2[sn][I, :].unsqueeze(2))
-            
-            ℓ_1_bc = ℓ_1_us - self.b[sn] * (self.h[sn]/self.b[sn])**2 * self.𝛿[sn][I, :] * term3.squeeze(2)
-            return ℓ_1_bc
-            
-        self.ℓ_1_us = {'+': build_ℓ_1_us('+', I, J), '-': build_ℓ_1_us('-', I, J)} # (M x 1)
-        self.ℓ_1_bc = {'+': build_ℓ_1_bc('+', I, J), '-': build_ℓ_1_bc('-', I, J)} # (M x 1)
-        
-        diag = torch.tensor(range(self.n), device = self.device, dtype = torch.int32)
-        self.ℓ_1_us_diag = {'+': build_ℓ_1_us('+', diag, diag), '-': build_ℓ_1_us('-', diag, diag)} # (n x 1)
-        self.ℓ_1_bc_diag = {'+': build_ℓ_1_bc('+', diag, diag), '-': build_ℓ_1_bc('-', diag, diag)} # (n x 1)
+    def __build_edgeworth_terms(self, chunk: int = 2**22):
+        # Edgeworth terms written as dot products of per-unit vectors. Each pair (i, j) term only needs
+        # O(1) work, so nothing larger than (chunk x 3) is materialised; the previous version built
+        # batched (M x 3 x 3) matrices, i.e. tens of GB once M = n log n is in the tens of millions.
+        # Γ^+ Γ Γ^+ = Γ^+ holds exactly for the pseudo-inverse, which is used to collapse the sandwiches.
+        self.ℓ_0_us, self.ℓ_0_bc, self.ℓ_1_us, self.ℓ_1_bc = {}, {}, {}, {}
+        self.ℓ_1_us_diag, self.ℓ_1_bc_diag = {}, {}
+        diag = torch.arange(self.n, device=self.device)
+
+        for sn in ['+', '-']:
+            h, b = self.h[sn], self.b[sn]
+            ω, 𝛿 = self.𝜔[sn].flatten(), self.𝛿[sn].flatten()
+            R1, R2 = self.R_1[sn], self.R_2[sn]
+            Γ1, Γ1_inv, Γ2_inv, Λ1 = self.Γ_1[sn], self.Γ_1_inv[sn], self.Γ_2_inv[sn], self.Λ_1[sn]
+            d2 = (((self.D - self.cutoff) / h)**2).flatten()
+
+            u = self.e_0.T @ Γ1_inv                                        # (1 x 2)  e_0'Γ1⁺
+            G = Γ1_inv @ Λ1 @ self.e_2.T                                   # (2 x 3)
+            a = (R1 @ u.T).flatten()                                       # e_0'Γ1⁺ r_j
+            P1 = R1 @ Γ1_inv                                               # (n x 2) r_j'Γ1⁺
+            g = (R2 @ (self.e_2.T @ Γ2_inv).T).flatten()                  # e_2'Γ2⁺ s_j
+            V = R1 @ (G @ Γ2_inv)                                          # (n x 3) r_j'Γ1⁺Λ1 e_2'Γ2⁺
+            T = R2 @ Γ2_inv                                                # (n x 3) s_j'Γ2⁺
+            c_a = (u @ Γ1 @ G @ Γ2_inv).flatten()                          # (3,)
+            uΛ1 = (u @ Λ1)[0, 0]
+            ωa = ω * a
+
+            self.ℓ_0_us[sn] = (h * ω * a).reshape(-1, 1)                                      # (n x 1)
+            self.ℓ_0_bc[sn] = self.ℓ_0_us[sn] - b * (h/b)**2 * self.𝛿[sn] * (R2 @ (u @ Λ1 @ self.e_2.T @ Γ2_inv).T)
+
+            def build_ℓ_1(I: torch.Tensor, J: torch.Tensor):
+                M = I.shape[0]
+                # mean over the pairs of ω_J r_J d²_I, premultiplied by u (term1b's centring)
+                m = sum(torch.sum(ωa[J[k:k + chunk]] * d2[I[k:k + chunk]]) for k in range(0, M, chunk)) / M
+                ℓ_1_us = torch.empty(M, dtype=self.dtype, device=self.device)
+                ℓ_1_bc = torch.empty(M, dtype=self.dtype, device=self.device)
+                for k in range(0, M, chunk):
+                    i, j = I[k:k + chunk], J[k:k + chunk]
+                    s_i = R2[i]
+                    # e_0'Γ1⁺(Γ1 - ω_j r_j r_j')Γ1⁺ r_i = e_0'Γ1⁺r_i - ω_j (e_0'Γ1⁺r_j)(r_j'Γ1⁺r_i)
+                    us = h**2 * ω[i] * (a[i] - ωa[j] * (P1[j] * R1[i]).sum(dim=1))
+                    term3 = (h * (s_i @ c_a)                                    # e_0'Γ1⁺ Γ1 G Γ2⁺ s_i
+                             - h * ωa[j] * (V[j] * s_i).sum(dim=1)             # - ω_j (e_0'Γ1⁺r_j)(r_j'G Γ2⁺ s_i)
+                             + h * (ωa[j] * d2[i] - m) * g[i]                  # term1b
+                             + b * uΛ1 * (g[i] - 𝛿[j] * g[j] * (T[j] * s_i).sum(dim=1)))   # term1c
+                    ℓ_1_us[k:k + chunk] = us
+                    ℓ_1_bc[k:k + chunk] = us - b * (h/b)**2 * 𝛿[i] * term3
+                return ℓ_1_us.reshape(-1, 1), ℓ_1_bc.reshape(-1, 1)
+
+            self.ℓ_1_us[sn], self.ℓ_1_bc[sn] = build_ℓ_1(self.I, self.J)            # (M x 1)
+            self.ℓ_1_us_diag[sn], self.ℓ_1_bc_diag[sn] = build_ℓ_1(diag, diag)      # (n x 1)
 
     def __get_q_1(self, sn: str, α = 0.05):
         M, I, J = self.M, self.I, self.J
@@ -377,7 +396,7 @@ class rdd:
         term6 = self.v_rbc[sn]**(-2) * mean6 * (z * (z**2 - 1)/4)
         
         mean7a = torch.mean(self.ℓ_0_bc[sn] * self.ε[sn]**2 * self.𝛿[sn] * (self.R_2[sn] @ self.Γ_2_inv[sn]), dim = 0, keepdim = True)
-        mean7b = torch.mean((self.ℓ_0_bc[sn]**2).view(self.n, 1, 1) * torch.bmm(self.R_2[sn].unsqueeze(2), (self.R_2[sn] @ self.Γ_2_inv[sn]).unsqueeze(2).mT), dim = 0) / self.b[sn]
+        mean7b = ((self.R_2[sn] * self.ℓ_0_bc[sn]**2).T @ (self.R_2[sn] @ self.Γ_2_inv[sn])) / self.n / self.b[sn]
         mean7c = torch.mean(self.𝛿[sn] * self.R_2[sn] * self.ℓ_0_bc[sn] * self.ε[sn]**2, dim = 0, keepdim = True).T
         term7 = self.v_rbc[sn]**(-4) * (mean7a @ mean7b @ mean7c)[0, 0] * (z * (z**2 - 1)/2)
         
@@ -412,7 +431,7 @@ class rdd:
         return q_3
     
     def __get_𝜇_3(self, sn: str):
-        𝛼_3 = (1/self.n) * self.e_3.T @ self.Γ_5_inv[sn] @ (self.R_5[sn].T * self.𝛿[sn].T) @ self.Y
+        𝛼_3 = self.e_3.T @ self.Γ_5_inv[sn] @ ((self.R_5[sn] * self.𝛿[sn]).T @ self.Y) / self.n
         return 𝛼_3[0, 0]
     
     def __get_𝜂_bc(self, sn: str):
@@ -463,16 +482,18 @@ class rdd:
         self.b = {'+': 1/self.ρ * self.h['+'], '-': 1/self.ρ * self.h['-']}
         
         self.__build_matrices()
-        P_bc = self.P_bc['+'] - self.P_bc['-']
-        est = (1/self.n) * self.e_0.T @ P_bc @ self.Y
-        est_pos = (1/self.n) * self.e_0.T @ self.P_bc['+'] @ self.Y
-        est_neg = (1/self.n) * self.e_0.T @ self.P_bc['-'] @ self.Y
-        
+        # bias-corrected local-linear coefficients (2 x 1); reduce P_bc @ Y before anything else touches it
+        β_bc = {'+': (self.P_bc['+'] @ self.Y) / self.n, '-': (self.P_bc['-'] @ self.Y) / self.n}
+        est_pos = self.e_0.T @ β_bc['+']
+        est_neg = self.e_0.T @ β_bc['-']
+        est = est_pos - est_neg
+
         se = torch.sqrt(self.v_rbc['+']**2/(self.n * self.h['+']) + self.v_rbc['-']**2/(self.n * self.h['-']))
         se_pos = torch.sqrt(self.v_rbc['+']**2/(self.n * self.h['+']))
         se_neg = torch.sqrt(self.v_rbc['-']**2/(self.n * self.h['-']))
-        resid_pos = self.Y - self.R_2['+'] @ self.Γ_2_inv['+'] @ (self.R_2['+'].T * self.𝛿['+'].T) / self.n @ self.Y
-        resid_neg = self.Y - self.R_2['-'] @ self.Γ_2_inv['-'] @ (self.R_2['-'].T * self.𝛿['-'].T) / self.n @ self.Y
+        # B_2β = Γ_2_inv @ (R_2' 𝛿) / n @ Y is (3 x 1); multiplying R_2 by it avoids the (n x n) hat matrix
+        resid_pos = self.Y - self.R_2['+'] @ self.B_2β['+']
+        resid_neg = self.Y - self.R_2['-'] @ self.B_2β['-']
         resids = (self.ind['+'] * resid_pos + self.ind['-'] * resid_neg).flatten().detach().cpu().numpy()
         def predict(d) -> np.ndarray:
             d = torch.as_tensor(d, dtype=self.dtype, device=self.device)
@@ -481,8 +502,7 @@ class rdd:
             ind = {'+': dm >= 0, '-': dm < 0}
             r = {'+': torch.cat([one_m, Ih['+'] * dm], dim=1),
                 '-': torch.cat([one_m, Ih['-'] * dm], dim=1)}
-            Yhat = {'+': (1/self.n) * r['+'] @ self.P_bc['+'] @ self.Y,
-                    '-': (1/self.n) * r['-'] @ self.P_bc['-'] @ self.Y}
+            Yhat = {'+': r['+'] @ β_bc['+'], '-': r['-'] @ β_bc['-']}   # (m x 2) @ (2 x 1), never (m x n)
             pred = ind['+'] * Yhat['+'] + ind['-'] * Yhat['-']
             return pred.flatten().detach().cpu().numpy()
 

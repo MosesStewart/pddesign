@@ -10,7 +10,8 @@ __pycache__/
 venv/
 src/temp/
 temp/
-
+src/raw/goncalves_2025/
+output/derived/goncalves/clean_data.csv
 # due to using nox and pytest
 .nox
 .cache
