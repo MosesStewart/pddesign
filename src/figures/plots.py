@@ -110,7 +110,7 @@ def plot_rdd(res, Y, R, cutoff = 0, offset = 2.5, nbins = 10, cap = 0.4):
 
     _add_side_brackets(ax, res, color='#7393b3', x_offset_neg=-offset, x_offset_pos=offset, cutoff = cutoff, cap = cap)
 
-    ax.vlines(x = cutoff, ymin=np.min(Y), ymax=np.max(Y), color='#000000', alpha=0.3, linestyle=(0, (8, 8)))
+    ax.vlines(x = cutoff, ymin=np.min(Y) - 1, ymax=np.max(Y) + 1, color='#000000', alpha=0.3, linestyle=(0, (8, 8)))
     ax.legend(loc='upper left')
     ax.set_xlabel('D')
     ax.spines[['right', 'top']].set_visible(False)
