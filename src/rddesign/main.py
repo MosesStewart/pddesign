@@ -181,13 +181,8 @@ class pdd:
         est_neg = (self.e_w.T @ self.𝜈['-'])[0, 0] - bias_IV['-']
         est = est_pos - est_neg
         se = torch.sqrt(self.v_rbc['+']**2/(self.n * self.h['+']) + self.v_rbc['-']**2/(self.n * self.h['-']))
-        # Side-specific standard errors. The W-level score a_w = (Q_bc' ε_w,+) Δ𝛾 lives on '+' observations, but it is the
-        # contribution of the IV adjustment on the '-' side, so its variance (and its covariance with the '+' IV score) is
-        # counted towards se_neg rather than se_pos. Since a_bc,+ = a_IV,+ + a_w, this keeps se² = se_pos² + se_neg².
-        a_IV_pos = self.P_bc['+'].T * self.ε_y['+']
-        a_w = self.a_bc['+'] - a_IV_pos
-        se_pos = torch.sqrt(torch.sum(a_IV_pos**2)) / self.n
-        se_neg = torch.sqrt(torch.clamp(torch.sum(self.a_bc['-']**2) + torch.sum(a_w**2 + 2 * a_IV_pos * a_w), min=0)) / self.n
+        se_pos = torch.sqrt(self.v_rbc['+']**2/(self.n * self.h['+']))
+        se_neg = torch.sqrt(self.v_rbc['-']**2/(self.n * self.h['-']))
 
         resids = (self.ind['+'] * self.ε_y['+'] + self.ind['-'] * self.ε_y['-']).flatten().detach().cpu().numpy()
         def predict(d) -> np.ndarray:
@@ -206,6 +201,7 @@ class pdd:
 
         res = Results(model = 'Placebo Discontinuity Design',
                     est = est.item(),
+                    gamma = self.𝛾,
                     est_pos = est_pos.item(),
                     est_neg = est_neg.item(),
                     se = se.item(),
@@ -508,6 +504,7 @@ class rdd:
 
         res = Results(model = 'Regression Discontinuity Design',
                     est = est.item(),
+                    gamma = None,
                     est_pos = est_pos.item(),
                     est_neg = est_neg.item(),
                     se = se.item(),

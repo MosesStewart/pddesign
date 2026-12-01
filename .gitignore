@@ -12,8 +12,12 @@ src/temp/
 temp/
 src/raw/goncalves_2025/
 src/raw/burlig_2023/
+src/raw/freeder_2026/
+src/raw/bernhard_2021/
 output/derived/goncalves/clean_data.csv
 output/derived/burlig/clean_data.csv
+output/derived/freeder/clean_data.csv
+output/derived/bernhard/clean_data.csv
 # due to using nox and pytest
 .nox
 .cache

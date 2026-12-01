@@ -17,9 +17,10 @@ def epanechnikov_kernel(u: torch.Tensor) -> torch.Tensor:
     return torch.where(a <= 1.0, (3/4) * (1 - a**2), torch.zeros_like(a)).to(torch.float32)
 
 class Results():
-    def __init__(self, model, est, est_pos, est_neg, se, se_pos, se_neg, resid, bandwidth, n, predict, status):
+    def __init__(self, model, est, gamma, est_pos, est_neg, se, se_pos, se_neg, resid, bandwidth, n, predict, status):
         self.model = model
         self.est = est
+        self.gamma = gamma
         self.est_pos = est_pos
         self.est_neg = est_neg
         self.se = se

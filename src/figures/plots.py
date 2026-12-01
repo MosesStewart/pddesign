@@ -68,7 +68,7 @@ def plot_res(rres, pres, Y, R, cutoff = 0, offset = 2.5, nbins = 10, cap = 0.4):
 
     fig, ax = plt.subplots()
     xb, yb = _binned_means(R, Y, cutoff, bw_neg, bw_pos, nbins=nbins)
-    ax.scatter(xb, yb, s=25, edgecolors ='#aaaaaa', facecolors = 'none', zorder=3)
+    ax.scatter(xb, yb, s=25, edgecolors ='#aaaaaa', facecolors = 'none', zorder=3, alpha = 0.4)
     ax.plot(x1, rres.predict(x1), color='#7393b3', label='RDD', linewidth=2)
     ax.plot(x2, rres.predict(x2), color='#7393b3', linewidth=2)
     ax.plot(x1, pres.predict(x1), color='#424952', label='PDD', linewidth=2)
