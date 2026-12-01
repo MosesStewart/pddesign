@@ -87,8 +87,8 @@ def plot_res(rres, pres, Y, R, cutoff = 0, offset = 2.5, nbins = 10, cap = 0.4):
 
     ax.vlines(x = cutoff, ymin=np.min(Y), ymax=np.max(Y), color='#000000', alpha=0.3, linestyle=(0, (8, 8)))
     ax.legend(loc='upper left')
-    ax.set_xlabel('D')
-    ax.set_ylabel('$\\mathbb{E}\\left[h_{0}(d, W) \\mid D = d \\right]$')
+    ax.set_xlabel('R')
+    ax.set_ylabel('$\\mathbb{E}\\left[h_{0}(r, W) \\mid R = r^{*} \\right]$')
     ax.spines[['right', 'top']].set_visible(False)
     return fig, ax
 
@@ -112,6 +112,6 @@ def plot_rdd(res, Y, R, cutoff = 0, offset = 2.5, nbins = 10, cap = 0.4):
 
     ax.vlines(x = cutoff, ymin=np.min(Y) - 1, ymax=np.max(Y) + 1, color='#000000', alpha=0.3, linestyle=(0, (8, 8)))
     ax.legend(loc='upper left')
-    ax.set_xlabel('D')
+    ax.set_xlabel('R')
     ax.spines[['right', 'top']].set_visible(False)
     return fig, ax

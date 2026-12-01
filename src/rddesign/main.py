@@ -186,7 +186,8 @@ class pdd:
 
         resids = (self.ind['+'] * self.ε_y['+'] + self.ind['-'] * self.ε_y['-']).flatten().detach().cpu().numpy()
         def predict(d) -> np.ndarray:
-            # bias-corrected fitted outcome at d, holding W at its right-limit β̂_{+,0}^w
+            # bias-corrected fitted outcome at d, holding W at its right-limit β̂_{+,0}^w; as in est_pos, the W-level
+            # bias correction (a constant, since W is held fixed) is attributed to the '+' side
             d = torch.as_tensor(d, dtype=self.dtype, device=self.device)
             if d.ndim == 1: d = d.reshape(-1, 1)
             Ih, dm, one_m = {'+': 1 / self.h['+'], '-': 1 / self.h['-']}, d - self.cutoff, torch.ones((d.shape[0], 1), dtype=self.dtype, device=self.device)
@@ -194,7 +195,7 @@ class pdd:
             β_w0 = self.β_w['+'][[0], :].expand(d.shape[0], -1)
             r = {'+': torch.cat([one_m, Ih['+'] * dm, β_w0], dim=1),
                  '-': torch.cat([one_m, Ih['-'] * dm, β_w0], dim=1)}
-            Yhat = {'+': r['+'] @ (self.𝜈['+'] - self.Ψ_1_inv['+'] @ self.η_IV['+']),
+            Yhat = {'+': r['+'] @ (self.𝜈['+'] - self.Ψ_1_inv['+'] @ self.η_IV['+']) - bias_w,
                     '-': r['-'] @ (self.𝜈['-'] - self.Ψ_1_inv['-'] @ self.η_IV['-'])}
             pred = ind['+'] * Yhat['+'] + ind['-'] * Yhat['-']
             return pred.flatten().detach().cpu().numpy()

@@ -39,7 +39,7 @@ def main():
         txt_res.write('\n------------ RDD Placebo Outcome --------------')
         txt_res.write(str(res_rdd))
         
-        fig, ax = plot_rdd(res_rdd, W, R, cutoff = 0, offset = 0.007, cap = 0.001)
+        fig, ax = plot_rdd(res_rdd, np.where(W > 0, 1, 0), R, cutoff = 0, offset = 0.007, cap = 0.001)
         ax.set_ylim(0, 1)
         fig.savefig(f'{outdir}/w_rdd_res.pdf', transparent = True, bbox_inches="tight")
         plt.close()
