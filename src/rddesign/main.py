@@ -202,7 +202,7 @@ class pdd:
 
         res = Results(model = 'Placebo Discontinuity Design',
                     est = est.item(),
-                    gamma = self.𝛾,
+                    gamma = self.𝛾['-'].flatten().detach().cpu().numpy(),
                     est_pos = est_pos.item(),
                     est_neg = est_neg.item(),
                     se = se.item(),

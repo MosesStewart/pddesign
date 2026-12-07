@@ -46,6 +46,7 @@ def main():
         res_pdd = model.fit()
         txt_res.write('\n------------ IV Outcome --------------')
         txt_res.write(str(res_pdd))
+        txt_res.write(f'Gamma: {res_pdd.gamma.item():.2f}\n')
 
         model = rdd(Y, R, bandwidth = [res_pdd.bandwidth['-'], res_pdd.bandwidth['+']], cutoff = 300)
         res_rdd = model.fit()
