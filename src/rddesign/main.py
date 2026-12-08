@@ -183,6 +183,13 @@ class pdd:
         se = torch.sqrt(self.v_rbc['+']**2/(self.n * self.h['+']) + self.v_rbc['-']**2/(self.n * self.h['-']))
         se_pos = torch.sqrt(self.v_rbc['+']**2/(self.n * self.h['+']))
         se_neg = torch.sqrt(self.v_rbc['-']**2/(self.n * self.h['-']))
+        # sandwich variance of 𝛾̂_-: 𝛾̂_- - 𝛾_- = S Ψ̂_{-,1}⁻¹ (1/n) Σ_i ω_{i,-} [R_{i,1}; Z_i] ε_{i,y} + (bias), with S = [0_{q×2}, I_q], and the
+        # leading bias S Ψ_{-,1}⁻¹ η_{-,IV} is zero. Hence Var(𝛾̂_-) ≈ (1/(n h_-)) S Ψ̂⁻¹ Σ̂^-_{IV,11} Ψ̂⁻ᵀ S' = (1/n²) Σ_i g_i g_i', where
+        # g_i = S Ψ̂⁻¹ ω_{i,-} [R_{i,1}; Z_i] ε̂_{i,y} and Σ̂^-_{IV,11} is the first (2+q)×(2+q) block (kernel at h_-) of (1/(n h_-)) Σ_i X̃_{i,-} X̃_{i,-}'
+        RZ_neg = torch.cat([self.R_1['-'], self.Z], dim=1)
+        g_𝛾 = (self.Ψ_1_inv['-'][2:, :] @ (RZ_neg.T * self.𝜔['-'].T)) * self.ε_y['-'].T  # (q, n)
+        cov_gamma = (g_𝛾 @ g_𝛾.T) / self.n**2  # (q, q)
+        se_gamma = torch.sqrt(torch.diag(cov_gamma))  # (q,)
 
         resids = (self.ind['+'] * self.ε_y['+'] + self.ind['-'] * self.ε_y['-']).flatten().detach().cpu().numpy()
         def predict(d) -> np.ndarray:
@@ -200,12 +207,13 @@ class pdd:
             pred = ind['+'] * Yhat['+'] + ind['-'] * Yhat['-']
             return pred.flatten().detach().cpu().numpy()
 
-        res = Results(model = 'Placebo Discontinuity Design',
+        res = PDResults(model = 'Placebo Discontinuity Design',
                     est = est.item(),
-                    gamma = self.𝛾['-'].flatten().detach().cpu().numpy(),
+                    PDweight = self.𝛾['-'].flatten().detach().cpu().numpy(),
                     est_pos = est_pos.item(),
                     est_neg = est_neg.item(),
                     se = se.item(),
+                    se_PDweight = se_gamma.detach().cpu().numpy(),
                     se_pos = se_pos.item(),
                     se_neg = se_neg.item(),
                     resid = resids,
@@ -503,9 +511,8 @@ class rdd:
             pred = ind['+'] * Yhat['+'] + ind['-'] * Yhat['-']
             return pred.flatten().detach().cpu().numpy()
 
-        res = Results(model = 'Regression Discontinuity Design',
+        res = RDResults(model = 'Regression Discontinuity Design',
                     est = est.item(),
-                    gamma = None,
                     est_pos = est_pos.item(),
                     est_neg = est_neg.item(),
                     se = se.item(),

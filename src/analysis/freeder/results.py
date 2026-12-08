@@ -39,7 +39,7 @@ def main():
         txt_res.write('\n------------ RDD Placebo Outcome --------------')
         txt_res.write(str(res_rdd))
         
-        fig, ax = plot_rdd(res_rdd, np.where(W > 0, 1, 0), R, cutoff = 0, offset = 0.007, cap = 0.001)
+        fig, ax = plot_rdd(res_rdd, np.where(W > 0, 1, 0), R, cutoff = 0, offset = 0.02, cap = 0.005, bins = True)
         ax.set_ylim(0, 1)
         fig.savefig(f'{outdir}/w_rdd_res.pdf', transparent = True, bbox_inches="tight")
         plt.close()
@@ -49,14 +49,13 @@ def main():
         res_pdd = model.fit()
         txt_res.write('\n------------ IV Outcome --------------')
         txt_res.write(str(res_pdd))
-        txt_res.write(f'Gamma: {res_pdd.gamma.item():.3f}\n')
 
         model = rdd(Y, R, bandwidth = [res_pdd.bandwidth['-'], res_pdd.bandwidth['+']], cutoff = 0)
         res_rdd = model.fit()
         txt_res.write('\n------------ RDD Outcome --------------')
         txt_res.write(str(res_rdd))
 
-        fig, ax = plot_res(res_rdd, res_pdd, Y, R, cutoff = 0, offset = 0.005, cap = 0.001)
+        fig, ax = plot_res(res_rdd, res_pdd, Y, R, cutoff = 0, offset = 0.006, cap = 0.002, bins = True)
         ax.set_ylim(0, 1)
         fig.savefig(f'{outdir}/iv_pdd_res.pdf', transparent = True, bbox_inches="tight")
         plt.close()
