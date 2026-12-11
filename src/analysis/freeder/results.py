@@ -29,7 +29,7 @@ def main():
     Y = dfin.loc[:, 'vs_next'].values - dfin.loc[:, 'vs_rival_next'].values
     Y = np.where(Y > 0, 1, 0)
     R = dfin.loc[:, 'vs'].values - dfin.loc[:, 'vs_rival'].values
-    Z = dfin.loc[:, 'ballot_order'].values
+    Z = dfin.loc[:, 'ballot_order'].values - np.mean(dfin.loc[:, 'ballot_order'].values)
     W = dfin.loc[:, 'vs_prev'].values - dfin.loc[:, 'vs_rival_prev'].values
 
     with open(f'{outdir}/results.txt', 'w') as txt_res:

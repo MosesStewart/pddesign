@@ -7,7 +7,7 @@ from math import factorial, log
 
 class pdd:
     def __init__(self, Y: np.ndarray, W: np.ndarray, D: np.ndarray, Z: np.ndarray, cutoff=0.0, alpha=0.05, kernel='triangle',
-                 bandwidth = None, bwselect = 'msetwo', pilot = None, dtype = torch.float64, device = 'cpu', tol = 1e-3, max_iter = 50, reg = 1e-10, damp = 0.5):
+                 bandwidth = None, weight = 0.97, rate = 11/56, reg = 1e-10, dtype = torch.float64, device = 'cpu'):
         self.dtype, self.device = dtype, device
         self.Y = torch.as_tensor(Y, dtype=dtype, device=device)
         if self.Y.ndim == 1: self.Y = self.Y.reshape(-1, 1)
@@ -21,28 +21,28 @@ class pdd:
         self.q = int(self.W.shape[1])
         self.cutoff = torch.tensor(cutoff, dtype=dtype, device=device)
         self.alpha = torch.tensor(alpha, dtype=dtype, device=device)
+        # ρ = ξ is the ratio h/b of the main to the bias-correction bandwidth, and C_K the rule-of-thumb constant of the kernel,
+        # used for the pilot bandwidth c_n of Algorithm alg:mse_bandwidth
         if kernel == 'triangle':
             self.kernel = triangular_kernel
-            self.ρ = 0.850
+            self.ρ, self.C_K = 0.850, 2.576
         elif kernel == 'rectangle':
             self.kernel = rectangle_kernel
-            self.ρ = 1
+            self.ρ, self.C_K = 1, 1.843
         else:
             self.kernel = epanechnikov_kernel
-            self.ρ = 0.898
+            self.ρ, self.C_K = 0.898, 2.345
         if type(bandwidth) != type(None):
             self.custom_bandwidth = torch.as_tensor(bandwidth, dtype=dtype, device=device).flatten()
         else:
             self.custom_bandwidth = None
-        # pilot bandwidth h^(0) for the ROT iteration (default 2 sd(D)); b = h / ρ throughout
-        h_0 = 2 * torch.std(self.D) if pilot is None else torch.as_tensor(pilot, dtype=dtype, device=device)
-        self.h = {'+': h_0.clone(), '-': h_0.clone()}
-        self.b = {'+': 1/self.ρ * self.h['+'], '-': 1/self.ρ * self.h['-']}
-        # ROT bandwidth controls: 'msetwo' picks (h_+, h_-) minimizing each side's AMSE, 'mse' a common h minimizing the joint AMSE;
-        # tolerance ε_tol, maximum iterations T, regularization ε_reg for the squared bias constant, damping λ ∈ (0, 1] of the fixed-point update
-        if bwselect not in ('mse', 'msetwo'):
-            raise ValueError("bwselect must be 'mse' or 'msetwo'")
-        self.bwselect, self.tol, self.max_iter, self.reg, self.damp = bwselect, tol, max_iter, reg, damp
+        # trade-off bandwidth controls: weight 𝒲 ∈ (0, 1) on the coverage loss against the squared length, the rate λ_TO ∈ (1/7, 1/4] of
+        # h = H n^{-λ_TO}, and the floor ε_reg on the squared bias constant B̂²_bc,±
+        if not 0 < weight < 1:
+            raise ValueError('weight must lie in (0, 1)')
+        if not 1/7 < rate <= 1/4:
+            raise ValueError('rate must lie in (1/7, 1/4]')
+        self.weight, self.rate, self.reg = weight, rate, reg
 
     def __build_matrices(self):
         one_n = torch.ones((self.n, 1), dtype=self.dtype, device=self.device)
@@ -122,43 +122,68 @@ class pdd:
         bias_w = (self.e_0.T @ self.Γ_1_inv['+'] @ self.η_w['+'] @ self.Δ𝛾)[0, 0]
         return bias_IV, bias_w
 
-    def __rot_update(self, h):
-        # One step of the ROT rule at bandwidths h = {'+': h_+, '-': h_-}. With side-specific variance constants Ĉ_1^± = (h_±/n) Σ_i a_i²
-        # and bias constants B̂_± = (2/h_±²) × (bias term of each side), the AMSE is Ĉ_1^+/(n h_+) + Ĉ_1^-/(n h_-) + (h_+² B̂_+ - h_-² B̂_-)²/4.
-        with torch.no_grad():
-            self.h = dict(h)
-            self.b = {'+': 1/self.ρ * self.h['+'], '-': 1/self.ρ * self.h['-']}
-            self.__build_matrices()
-            C_1 = {'+': (self.h['+'] / self.n) * torch.sum(self.a_us['+']**2), '-': (self.h['-'] / self.n) * torch.sum(self.a_us['-']**2)}
-            bias_IV, bias_w = self.__get_bias()
-            B = {'+': (2 / self.h['+']**2) * (bias_IV['+'] + bias_w), '-': (2 / self.h['-']**2) * bias_IV['-']}
-            h_max = torch.max(torch.abs(self.D - self.cutoff))
-            if self.bwselect == 'mse':
-                # common bandwidth: AMSE(h) = (Ĉ_1^+ + Ĉ_1^-)/(n h) + (h⁴/4)(B̂_+ - B̂_-)², minimized at h = ((Ĉ_1^+ + Ĉ_1^-)/(B̂_+ - B̂_-)²)^{1/5} n^{-1/5}
-                h_new = torch.clamp(((C_1['+'] + C_1['-']) / torch.clamp((B['+'] - B['-'])**2, min=self.reg))**(1/5) * self.n**(-1/5), max=h_max)
-                return {'+': h_new, '-': h_new}
-            else:
-                # side-specific bandwidths: each side's AMSE_±(h) = Ĉ_1^±/(n h) + (h⁴/4) B̂_±² is minimized at h_± = (Ĉ_1^±/B̂_±²)^{1/5} n^{-1/5}
-                # (the joint AMSE is not minimized, since it can be driven to zero by cancelling the two biases when they share a sign)
-                return {sn: torch.clamp((C_1[sn] / torch.clamp(B[sn]**2, min=self.reg))**(1/5) * self.n**(-1/5), max=h_max) for sn in ('+', '-')}
+    def __global_deriv3(self, Yt, sn, iv = False):
+        # Step 2 of Algorithm alg:mse_bandwidth: third derivative at the cutoff, 6 × the coefficient on (D - d*)³ in a global fifth-order
+        # polynomial fit on side sn. With iv = True this is the IV regression of Yt on [P(D - d*), W], instrumented by [P(D - d*), Z];
+        # otherwise it is the least squares regression of Yt on P(D - d*). The polynomial is fit in (D - d*)/s, with s the range of the
+        # side, for numerical stability, so the coefficient on ((D - d*)/s)³ is divided by s³.
+        Dm = self.D - self.cutoff
+        ind = ((Dm >= 0) if sn == '+' else (Dm < 0)).flatten()
+        x = Dm[ind]
+        s = torch.max(torch.abs(x))
+        P = torch.cat([(x / s)**k for k in range(6)], dim=1)
+        if iv:
+            A, B = torch.cat([P, self.Z[ind]], dim=1), torch.cat([P, self.W[ind]], dim=1)
+            θ = torch.linalg.pinv(A.T @ B) @ (A.T @ Yt[ind])
+        else:
+            θ = torch.linalg.pinv(P.T @ P) @ (P.T @ Yt[ind])
+        return 6 * θ[3, :] / s**3  # (k,) for a (n, k) outcome
+
+    def __bias_bc(self, g_3, μ_3):
+        # Step 3: sample analogue of the bias left after bias correction (Proposition prop:mse_band), at the current bandwidths (h, b = h/ξ),
+        #   B̂_bc,+ = (ĝ_+^(3)/6) e_w'Ψ̂_{+,1}⁻¹{Ω̂_+^(3) - ξ⁻¹ Ω̂_+ e_2'Ψ̂_{+,2}⁻¹ Θ̂_+} + Σ_j Δ𝛾̂_j (μ̂_{+,w_j}^(3)/6) e_0'Γ̂_{+,1}⁻¹{Λ̂_+^(3) - ξ⁻¹ Λ̂_+ e_2'Γ̂_{+,2}⁻¹ Ξ̂_+},
+        #   B̂_bc,- = (ĝ_-^(3)/6) e_w'Ψ̂_{-,1}⁻¹{Ω̂_-^(3) - ξ⁻¹ Ω̂_- e_2'Ψ̂_{-,2}⁻¹ Θ̂_-},
+        # with third-order kernel moments Ω̂^(3) = (1/n)Σ ω_i [R_{i,1}; Z_i] u_i³, Θ̂ = (1/n)Σ δ_i [R_{i,2}; Z_i] v_i³, Λ̂^(3) = (1/n)Σ ω_i R_{i,1} u_i³,
+        # and Ξ̂ = (1/n)Σ δ_i R_{i,2} v_i³, where u_i = (D_i - d*)/h and v_i = (D_i - d*)/b are the second columns of R_{i,1} and R_{i,2}
+        B = {}
+        for sn in ('+', '-'):
+            u, v = self.R_1[sn][:, [1]], self.R_2[sn][:, [1]]
+            RZ_1, RZ_2 = torch.cat([self.R_1[sn], self.Z], dim=1), torch.cat([self.R_2[sn], self.Z], dim=1)
+            Ω_3 = (RZ_1.T * self.𝜔[sn].T) @ u**3 / self.n
+            Θ = (RZ_2.T * self.𝛿[sn].T) @ v**3 / self.n
+            B[sn] = g_3[sn] / 6 * (self.e_w.T @ self.Ψ_1_inv[sn] @ (Ω_3 - self.Ω[sn] @ (self.e_2Ψ.T @ self.Ψ_2_inv[sn] @ Θ) / self.ξ[sn]))[0, 0]
+        Λ_3 = (self.R_1['+'].T * self.𝜔['+'].T) @ self.R_1['+'][:, [1]]**3 / self.n
+        Ξ = (self.R_2['+'].T * self.𝛿['+'].T) @ self.R_2['+'][:, [1]]**3 / self.n
+        w_term = (self.e_0.T @ self.Γ_1_inv['+'] @ (Λ_3 - self.Λ['+'] @ (self.e_2Γ.T @ self.Γ_2_inv['+'] @ Ξ) / self.ξ['+']))[0, 0]
+        B['+'] = B['+'] + w_term / 6 * (μ_3.reshape(1, -1) @ self.Δ𝛾)[0, 0]
+        return B
 
     def __get_bandwidth(self):
-        # ROT MSE bandwidth (Algorithm alg:mse_bandwidth): iterate h ← Φ(h) from the pilot bandwidth to a fixed point.
-        # The update is damped in log scale, log h ← (1 - λ) log h + λ log Φ(h), since the undamped map can cycle; if the
-        # iteration has not settled, λ is halved and the iteration continues from the last iterate.
-        h, λ, converged = dict(self.h), self.damp, False
-        for attempt in range(4):
-            for t in range(self.max_iter):
-                h_rot = self.__rot_update(h)
-                h_new = {sn: torch.exp((1 - λ) * torch.log(h[sn]) + λ * torch.log(h_rot[sn])) for sn in ('+', '-')}
-                if max(torch.abs(h_new[sn] - h[sn]) for sn in ('+', '-')) <= self.tol:
-                    h, converged = h_new, True
-                    break
-                h = h_new
-            if converged:
-                break
-            λ = λ / 2
-        return h, converged
+        # Trade-off bandwidths (Algorithm alg:mse_bandwidth), chosen on each side by weighing the leading coverage loss z φ(z) δ²_{n,±} against
+        # the squared length 4 z² V_±/(n h_±), following Section 4.3 of Calonico, Cattaneo and Farrell (2020)
+        with torch.no_grad():
+            # Step 1: pilot bandwidths c_n = C_K min{sd(D), IQR(D)/1.349} n^{-1/5} and b = c_n/ξ, on both sides
+            iqr = torch.quantile(self.D, 0.75) - torch.quantile(self.D, 0.25)
+            c_n = self.C_K * torch.minimum(torch.std(self.D), iqr / 1.349) * self.n**(-1/5)
+            self.h = {'+': c_n, '-': c_n}
+            self.b = {'+': c_n / self.ρ, '-': c_n / self.ρ}
+            self.__build_matrices()
+            # Step 2: third derivatives ĝ_±^(3)(0) from global IV fits, and μ̂_{+,w_j}^(3)(0) from global fits to the right of the cutoff
+            self.g_3 = {sn: self.__global_deriv3(self.Y, sn, iv = True)[0] for sn in ('+', '-')}
+            self.μ_3 = self.__global_deriv3(self.W, '+')
+            # Step 3: variance components V̂_± and bias constants B̂_bc,± at (c_n, b)
+            self.V_pilot = {sn: self.v_rbc[sn]**2 for sn in ('+', '-')}
+            self.B_bc = self.__bias_bc(self.g_3, self.μ_3)
+            # Step 4: ĥ_TO,± = ((1 - 𝒲)/𝒲 · 4 z V̂²_± / (7 φ(z) max{B̂²_bc,±, ε_reg}))^{1/8} n^{-λ_TO}, truncated at the range of D - d* on each side
+            z = norm.ppf(1 - self.alpha.item() / 2)
+            const = (1 - self.weight) / self.weight * 4 * z / (7 * norm.pdf(z))
+            Dm = self.D - self.cutoff
+            h = {}
+            for sn in ('+', '-'):
+                h_max = torch.max(torch.abs(Dm[(Dm >= 0) if sn == '+' else (Dm < 0)]))
+                h[sn] = torch.clamp((const * self.V_pilot[sn]**2 / torch.clamp(self.B_bc[sn]**2, min = self.reg))**(1/8) * self.n**(-self.rate), max = h_max)
+            status = all(torch.isfinite(h[sn]).item() and h[sn].item() > 0 for sn in ('+', '-'))
+        return h, status
 
     def fit(self):
         if type(self.custom_bandwidth) != type(None):
@@ -167,11 +192,13 @@ class pdd:
         else:
             self.h, status = self.__get_bandwidth()
         if not status:
-            warnings.warn('Bandwidth iteration did not converge.')
-        h_max = torch.max(torch.abs(self.D - self.cutoff))
+            warnings.warn('Bandwidth selection returned a non-finite or zero bandwidth.')
+        Dm = self.D - self.cutoff
         for sn in ('+', '-'):
+            h_max = torch.max(torch.abs(Dm[(Dm >= 0) if sn == '+' else (Dm < 0)]))
             if self.h[sn] >= h_max * (1 - 1e-6):
-                warnings.warn(f"Bandwidth h{sn} reached the range of the data; the estimated curvature on that side is near zero. Consider a smaller pilot bandwidth.")
+                warnings.warn(f"Bandwidth h{sn} reached the range of the data on that side; the estimated bias after correction is near zero.")
+        # bias-correction bandwidths b_± = h_±/ξ
         self.b = {'+': 1/self.ρ * self.h['+'], '-': 1/self.ρ * self.h['-']}
 
         self.__build_matrices()
@@ -224,8 +251,8 @@ class pdd:
         return res
 
 class rdd:
-    def __init__(self, Y: np.ndarray, D: np.ndarray, cutoff=0.0, alpha=0.05, kernel='triangle', 
-                 bandwidth = None, dtype = torch.float64, device = 'cpu', seed = 10042002):
+    def __init__(self, Y: np.ndarray, D: np.ndarray, cutoff=0.0, alpha=0.05, kernel='triangle',
+                 bandwidth = None, weight = 0.97, rate = 11/56, reg = 1e-10, dtype = torch.float64, device = 'cpu'):
         self.dtype, self.device = dtype, device
         self.Y = torch.as_tensor(Y, dtype=dtype, device=device)
         if self.Y.ndim == 1: self.Y = self.Y.reshape(-1, 1)
@@ -234,56 +261,31 @@ class rdd:
         self.n = int(self.D.shape[0])
         self.cutoff = torch.tensor(cutoff, dtype=dtype, device=device)
         self.alpha = torch.tensor(alpha, dtype=dtype, device=device)
+        # ρ = h/b and the rule-of-thumb constant C_K of the kernel, as in the pdd class
         if kernel == 'triangle':
             self.kernel = triangular_kernel
-            self.ρ = 0.850
+            self.ρ, self.C_K = 0.850, 2.576
         elif kernel == 'rectangle':
             self.kernel = rectangle_kernel
-            self.ρ = 1
+            self.ρ, self.C_K = 1, 1.843
         else:
             self.kernel = epanechnikov_kernel
-            self.ρ = 0.898
+            self.ρ, self.C_K = 0.898, 2.345
         if type(bandwidth) != type(None):
             self.custom_bandwidth = torch.as_tensor(bandwidth, dtype=dtype, device=device).flatten()
         else:
             self.custom_bandwidth = None
-        self.h = {'-': 2 * torch.std(self.D), '+': 2 * torch.std(self.D)}
-        self.logh = {'-': torch.log(self.h['-']), '+': torch.log(self.h['+'])}
-        self.b = {'+': 1/self.ρ * self.h['+'], '-': 1/self.ρ * self.h['-']}
-        self.gen = torch.Generator(device = device).manual_seed(seed)
-        self.M = self.n * int(log(self.n))
-        self.I, self.J = self.__sample_perms(self.n, self.M, self.device, self.gen)
-        self.M = int(self.I.shape[0])
-
-    def __sample_perms(self, n: int, nsamples: int, device = 'cpu', gen = torch.Generator()) -> torch.Tensor:
-        # Random set of ordered pairs (i, j), i != j, used to compute means of the edgeworth terms.
-        # Equivalent to taking the first `nsamples` entries of a random permutation of all N = n(n-1)
-        # pairs, but without materialising that permutation (8N bytes, i.e. terabytes for large n).
-        N = n * (n - 1)
-        nsamples = min(nsamples, N)
-
-        if N <= max(4 * nsamples, 10**7):
-            # small problem (or most pairs needed): a full permutation is cheap
-            k = torch.randperm(N, device = device, dtype = torch.int64, generator = gen)[:nsamples]
-        else:
-            # nsamples << N: draw pair indices with replacement, drop repeats, top up until there are
-            # nsamples distinct ones, then shuffle. The result is a uniformly random size-nsamples
-            # subset of the N pairs in random order, as with the randperm branch.
-            k = torch.empty(0, device = device, dtype = torch.int64)
-            while k.numel() < nsamples:
-                ndraw = nsamples - k.numel() + nsamples // 100 + 1
-                draw = torch.randint(0, N, (ndraw,), device = device, dtype = torch.int64, generator = gen)
-                k = torch.unique(torch.cat([k, draw]))
-            k = k[torch.randperm(k.numel(), device = device, generator = gen)[:nsamples]]
-
-        I = k // (n - 1)
-        jp = k % (n - 1)
-        J = jp + (jp >= I).to(torch.int32)
-        return I, J
+        # trade-off bandwidth controls, with the same meaning and defaults as in the pdd class
+        if not 0 < weight < 1:
+            raise ValueError('weight must lie in (0, 1)')
+        if not 1/7 < rate <= 1/4:
+            raise ValueError('rate must lie in (1/7, 1/4]')
+        self.weight, self.rate, self.reg = weight, rate, reg
 
     def __build_matrices(self):
         one_n = torch.ones((self.n, 1), dtype=self.dtype, device=self.device)
         Ih, Ib, Dm = {'+': 1 / self.h['+'], '-': 1 / self.h['-']}, {'+': 1 / self.b['+'], '-': 1 / self.b['-']}, self.D - self.cutoff
+        self.ξ = {'+': self.h['+'] / self.b['+'], '-': self.h['-'] / self.b['-']}
         self.R_1 = {'+': torch.cat([one_n, Ih['+'] * Dm], dim=1), '-': torch.cat([one_n, Ih['-'] * Dm], dim=1)}
         self.R_2 = {'+': torch.cat([one_n, Ib['+'] * Dm, (Ib['+'] * Dm)**2], dim=1), '-': torch.cat([one_n, Ib['-'] * Dm, (Ib['-'] * Dm)**2], dim=1)}
 
@@ -298,25 +300,14 @@ class rdd:
         self.Γ_2 = {'+': (1 / self.n) * (self.R_2['+'].T * self.𝛿['+'].T) @ self.R_2['+'], '-': (1 / self.n) * (self.R_2['-'].T * self.𝛿['-'].T) @ self.R_2['-']}
         self.Γ_1_inv = {'+': torch.linalg.pinv(self.Γ_1['+']), '-': torch.linalg.pinv(self.Γ_1['-'])}
         self.Γ_2_inv = {'+': torch.linalg.pinv(self.Γ_2['+']), '-': torch.linalg.pinv(self.Γ_2['-'])}
+        # Λ_1 = (1/n) Σ ω_i R_{i,1} u_i² (Λ_{±,p} of Calonico, Cattaneo and Farrell, 2020)
         self.Λ_1 = {'+': (1 / self.n) * (self.R_1['+'].T * self.𝜔['+'].T) @ (Ih['+'] * Dm)**2, '-': (1 / self.n) * (self.R_1['-'].T * self.𝜔['-'].T) @ (Ih['-'] * Dm)**2}
-        self.Λ_2 = {'+': (1 / self.n) * (self.R_2['+'].T * self.𝛿['+'].T) @ (Ib['+'] * Dm)**2, '-': (1 / self.n) * (self.R_2['-'].T * self.𝛿['-'].T) @ (Ib['-'] * Dm)**2}
-        self.Λ_1_2 = {'+': (1 / self.n) * (self.R_1['+'].T * self.𝜔['+'].T) @ (Ih['+'] * Dm)**3, '-': (1 / self.n) * (self.R_1['-'].T * self.𝜔['-'].T) @ (Ih['-'] * Dm)**3}
-        self.Λ_2_1 = {'+': (1 / self.n) * (self.R_2['+'].T * self.𝛿['+'].T) @ (Ib['+'] * Dm)**2, '-': (1 / self.n) * (self.R_2['-'].T * self.𝛿['-'].T) @ (Ib['-'] * Dm)**2}
         self.e_0 = torch.tensor([[1.0], [0.0]], dtype=self.dtype, device=self.device)
         self.e_2 = torch.tensor([[0.0], [0.0], [1.0]], dtype=self.dtype, device=self.device)
-        self.e_3 = torch.tensor([[0.0], [0.0], [0.0], [1.0], [0.0], [0.0]], dtype=self.dtype, device=self.device)
-
-        self.R_5 = {'+': torch.cat([torch.ones((self.n, 1), dtype=self.dtype, device=self.device), (Ih['+'] * Dm), (Ih['+'] * Dm)**2, (Ih['+'] * Dm)**3, (Ih['+'] * Dm)**4, (Ih['+'] * Dm)**5], dim=1),
-                    '-': torch.cat([torch.ones((self.n, 1), dtype=self.dtype, device=self.device), (Ih['-'] * Dm), (Ih['-'] * Dm)**2, (Ih['-'] * Dm)**3, (Ih['-'] * Dm)**4, (Ih['-'] * Dm)**5], dim=1)}
-        self.Γ_5 = {'+': (1 / self.n) * (self.R_5['+'].T * self.𝛿['+'].T) @ self.R_5['+'], '-': (1 / self.n) * (self.R_5['-'].T * self.𝛿['-'].T) @ self.R_5['-']}
-        self.Γ_5_inv = {'+': torch.linalg.pinv(self.Γ_5['+']), '-': torch.linalg.pinv(self.Γ_5['-'])}
 
         self.B_2β = {'+': self.Γ_2_inv['+'] @ ((self.R_2['+'] * self.𝛿['+']).T @ self.Y) / self.n,
                   '-': self.Γ_2_inv['-'] @ ((self.R_2['-'] * self.𝛿['-']).T @ self.Y) / self.n}
-        self.H_1β = {'+': self.Γ_1_inv['+'] @ ((self.R_1['+'] * self.𝜔['+']).T @ self.Y) / self.n,
-                  '-': self.Γ_1_inv['-'] @ ((self.R_1['-'] * self.𝜔['-']).T @ self.Y) / self.n}
-        self.ε = {'+': (self.Y - self.R_1['+'] @ self.H_1β['+']),  # (n, 1)
-                  '-': (self.Y - self.R_1['-'] @ self.H_1β['-'])}  # (n, 1)
+        # residuals of the local quadratic fits at b, used in the variance estimator (Σ̂_BC of Equation S.2.7)
         self.σ = {'+': (self.Y - self.R_2['+'] @ self.B_2β['+']).abs(),  # (n, 1)
                   '-': (self.Y - self.R_2['-'] @ self.B_2β['-']).abs()}  # (n, 1)
         self.P_bc = {'+': self.Γ_1_inv['+'] @ (self.R_1['+'].T * self.𝜔['+'].T) - (self.h['+'] / self.b['+'])**2 * self.Γ_1_inv['+'] @ self.Λ_1['+'] @ self.e_2.T @ self.Γ_2_inv['+'] @ (self.R_2['+'].T * self.𝛿['+'].T),
@@ -325,165 +316,70 @@ class rdd:
         self.v_rbc = {'+': torch.sqrt((self.h['+'] / self.n) * torch.sum(self.P_bc['+'][0, :]**2 * self.σ['+'].flatten()**2)),
                       '-': torch.sqrt((self.h['-'] / self.n) * torch.sum(self.P_bc['-'][0, :]**2 * self.σ['-'].flatten()**2))}
 
-    def __build_edgeworth_terms(self, chunk: int = 2**22):
-        # Edgeworth terms written as dot products of per-unit vectors. Each pair (i, j) term only needs
-        # O(1) work, so nothing larger than (chunk x 3) is materialised; the previous version built
-        # batched (M x 3 x 3) matrices, i.e. tens of GB once M = n log n is in the tens of millions.
-        # Γ^+ Γ Γ^+ = Γ^+ holds exactly for the pseudo-inverse, which is used to collapse the sandwiches.
-        self.ℓ_0_us, self.ℓ_0_bc, self.ℓ_1_us, self.ℓ_1_bc = {}, {}, {}, {}
-        self.ℓ_1_us_diag, self.ℓ_1_bc_diag = {}, {}
-        diag = torch.arange(self.n, device=self.device)
+    def __global_deriv3(self, sn):
+        # Third derivative of E[Y | D] at the cutoff: 6 × the coefficient on (D - d*)³ in a global fifth-order polynomial least squares fit on
+        # side sn (Section S.5.1(d) of Calonico, Cattaneo and Farrell, 2020, with p + 4 = 5), fit in (D - d*)/s for numerical stability
+        Dm = self.D - self.cutoff
+        ind = ((Dm >= 0) if sn == '+' else (Dm < 0)).flatten()
+        x = Dm[ind]
+        s = torch.max(torch.abs(x))
+        P = torch.cat([(x / s)**k for k in range(6)], dim=1)
+        θ = torch.linalg.pinv(P.T @ P) @ (P.T @ self.Y[ind])
+        return 6 * θ[3, 0] / s**3
 
-        for sn in ['+', '-']:
-            h, b = self.h[sn], self.b[sn]
-            ω, 𝛿 = self.𝜔[sn].flatten(), self.𝛿[sn].flatten()
-            R1, R2 = self.R_1[sn], self.R_2[sn]
-            Γ1, Γ1_inv, Γ2_inv, Λ1 = self.Γ_1[sn], self.Γ_1_inv[sn], self.Γ_2_inv[sn], self.Λ_1[sn]
-            d2 = (((self.D - self.cutoff) / h)**2).flatten()
+    def __bias_bc(self, μ_3):
+        # Bias left after bias correction, B_BC of Equation (S.2.4) of Calonico, Cattaneo and Farrell (2020) with p = 1, q = 2, ν = 0, one side at a time:
+        #   B̂_bc,± = (μ̂_±^(3)/6) e_0'Γ̂_{±,1}⁻¹{Λ̂_±^(3) - ξ⁻¹ Λ̂_{±,1} e_2'Γ̂_{±,2}⁻¹ Ξ̂_±},
+        # with Λ̂^(3) = (1/n) Σ ω_i R_{i,1} u_i³ (Λ_{±,p,2}) and Ξ̂ = (1/n) Σ δ_i R_{i,2} v_i³ (Λ_{±,q}). This is the '-' side of the pdd
+        # bias constant with the IV design matrices replaced by the local polynomial ones.
+        B = {}
+        for sn in ('+', '-'):
+            u, v = self.R_1[sn][:, [1]], self.R_2[sn][:, [1]]
+            Λ_3 = (self.R_1[sn].T * self.𝜔[sn].T) @ u**3 / self.n
+            Ξ = (self.R_2[sn].T * self.𝛿[sn].T) @ v**3 / self.n
+            B[sn] = μ_3[sn] / 6 * (self.e_0.T @ self.Γ_1_inv[sn] @ (Λ_3 - self.Λ_1[sn] @ (self.e_2.T @ self.Γ_2_inv[sn] @ Ξ) / self.ξ[sn]))[0, 0]
+        return B
 
-            u = self.e_0.T @ Γ1_inv                                        # (1 x 2)  e_0'Γ1⁺
-            G = Γ1_inv @ Λ1 @ self.e_2.T                                   # (2 x 3)
-            a = (R1 @ u.T).flatten()                                       # e_0'Γ1⁺ r_j
-            P1 = R1 @ Γ1_inv                                               # (n x 2) r_j'Γ1⁺
-            g = (R2 @ (self.e_2.T @ Γ2_inv).T).flatten()                  # e_2'Γ2⁺ s_j
-            V = R1 @ (G @ Γ2_inv)                                          # (n x 3) r_j'Γ1⁺Λ1 e_2'Γ2⁺
-            T = R2 @ Γ2_inv                                                # (n x 3) s_j'Γ2⁺
-            c_a = (u @ Γ1 @ G @ Γ2_inv).flatten()                          # (3,)
-            uΛ1 = (u @ Λ1)[0, 0]
-            ωa = ω * a
-
-            self.ℓ_0_us[sn] = (h * ω * a).reshape(-1, 1)                                      # (n x 1)
-            self.ℓ_0_bc[sn] = self.ℓ_0_us[sn] - b * (h/b)**2 * self.𝛿[sn] * (R2 @ (u @ Λ1 @ self.e_2.T @ Γ2_inv).T)
-
-            def build_ℓ_1(I: torch.Tensor, J: torch.Tensor):
-                M = I.shape[0]
-                # mean over the pairs of ω_J r_J d²_I, premultiplied by u (term1b's centring)
-                m = sum(torch.sum(ωa[J[k:k + chunk]] * d2[I[k:k + chunk]]) for k in range(0, M, chunk)) / M
-                ℓ_1_us = torch.empty(M, dtype=self.dtype, device=self.device)
-                ℓ_1_bc = torch.empty(M, dtype=self.dtype, device=self.device)
-                for k in range(0, M, chunk):
-                    i, j = I[k:k + chunk], J[k:k + chunk]
-                    s_i = R2[i]
-                    # e_0'Γ1⁺(Γ1 - ω_j r_j r_j')Γ1⁺ r_i = e_0'Γ1⁺r_i - ω_j (e_0'Γ1⁺r_j)(r_j'Γ1⁺r_i)
-                    us = h**2 * ω[i] * (a[i] - ωa[j] * (P1[j] * R1[i]).sum(dim=1))
-                    term3 = (h * (s_i @ c_a)                                    # e_0'Γ1⁺ Γ1 G Γ2⁺ s_i
-                             - h * ωa[j] * (V[j] * s_i).sum(dim=1)             # - ω_j (e_0'Γ1⁺r_j)(r_j'G Γ2⁺ s_i)
-                             + h * (ωa[j] * d2[i] - m) * g[i]                  # term1b
-                             + b * uΛ1 * (g[i] - 𝛿[j] * g[j] * (T[j] * s_i).sum(dim=1)))   # term1c
-                    ℓ_1_us[k:k + chunk] = us
-                    ℓ_1_bc[k:k + chunk] = us - b * (h/b)**2 * 𝛿[i] * term3
-                return ℓ_1_us.reshape(-1, 1), ℓ_1_bc.reshape(-1, 1)
-
-            self.ℓ_1_us[sn], self.ℓ_1_bc[sn] = build_ℓ_1(self.I, self.J)            # (M x 1)
-            self.ℓ_1_us_diag[sn], self.ℓ_1_bc_diag[sn] = build_ℓ_1(diag, diag)      # (n x 1)
-
-    def __get_q_1(self, sn: str, α = 0.05):
-        M, I, J = self.M, self.I, self.J
-        z = torch.tensor(norm.ppf(1 - α / 2), dtype=self.dtype, device=self.device)
-        
-        mean1 = torch.mean((self.ℓ_0_bc[sn] * self.ε[sn])**3)/self.b[sn]
-        term1 = self.v_rbc[sn]**(-6) * mean1**2 * (z**3/3 + 7 * z / 4 + self.v_rbc[sn]**2 * z * (z**2 - 3)/4)
-        
-        mean2 = torch.mean(self.ℓ_0_bc[sn] * self.ℓ_1_bc_diag[sn] * self.ε[sn]**2)/self.b[sn]
-        term2 = self.v_rbc[sn]**(-2) * mean2 * (-z * (z**2 - 3)/2)
-        
-        mean3 = torch.mean(self.ℓ_0_bc[sn]**4 * (self.ε[sn]**4 - self.σ[sn]**4))/self.b[sn]
-        term3 = self.v_rbc[sn]**(-4) * mean3 * (z * (z**2 - 3)/8)
-        
-        mean4 = torch.mean(self.ℓ_0_bc[sn]**2 * self.𝛿[sn] * ((self.R_2[sn] @ self.Γ_2_inv[sn]) * self.R_2[sn]).sum(dim = 1, keepdim = True) * self.ε[sn]**2) 
-        term4 = self.v_rbc[sn]**(-2) * mean4 * (z * (z**2 - 1)/2)
-        
-        mean5a = torch.mean(self.ℓ_0_bc[sn]**3 * self.R_2[sn] @ self.Γ_2_inv[sn] * self.ε[sn]**2, dim = 0) / self.b[sn]
-        mean5b = torch.mean(self.ℓ_0_bc[sn] * self.𝛿[sn] * self.ε[sn]**2 * self.R_2[sn], dim = 0, keepdim = True).T
-        term5 = self.v_rbc[sn]**(-4) * (mean5a @ mean5b)[0] * (z * (z**2 - 1))
-        
-        mean6 = torch.mean(self.ℓ_0_bc[sn]**2 * (self.𝛿[sn] * self.R_2[sn] @ self.Γ_2_inv[sn] * self.R_2[sn]).sum(dim = 1, keepdim = True)**2 * self.ε[sn]**2)
-        term6 = self.v_rbc[sn]**(-2) * mean6 * (z * (z**2 - 1)/4)
-        
-        mean7a = torch.mean(self.ℓ_0_bc[sn] * self.ε[sn]**2 * self.𝛿[sn] * (self.R_2[sn] @ self.Γ_2_inv[sn]), dim = 0, keepdim = True)
-        mean7b = ((self.R_2[sn] * self.ℓ_0_bc[sn]**2).T @ (self.R_2[sn] @ self.Γ_2_inv[sn])) / self.n / self.b[sn]
-        mean7c = torch.mean(self.𝛿[sn] * self.R_2[sn] * self.ℓ_0_bc[sn] * self.ε[sn]**2, dim = 0, keepdim = True).T
-        term7 = self.v_rbc[sn]**(-4) * (mean7a @ mean7b @ mean7c)[0, 0] * (z * (z**2 - 1)/2)
-        
-        mean8 = torch.mean(self.ℓ_0_bc[sn]**4 * self.ε[sn]**4)/self.b[sn]
-        term8 = self.v_rbc[sn]**(-4) * mean8 * (-z * (z**2 - 3)/24)
-        
-        submean = torch.mean(self.ℓ_0_bc[sn]**2 * self.σ[sn]**2)
-        mean9 = torch.mean((self.ℓ_0_bc[sn]**2 * self.σ[sn]**2 - submean.expand(self.n, 1)) * self.ℓ_0_bc[sn]**2 * self.ε[sn]**2)/self.b[sn]
-        term9 = self.v_rbc[sn]**(-4) * mean9 * (z * (z**2 - 1)/4)
-        
-        mean10 = torch.mean(self.ℓ_1_bc[sn] * self.ℓ_0_bc[sn][J, :]**2 * self.ℓ_0_bc[sn][I, :] * self.ε[sn][J, :]**2 * self.σ[sn][I, :]**2) / self.b[sn]**2
-        term10 = self.v_rbc[sn]**(-4) * mean10 * (z * (z**2 - 3))
-        
-        mean11 = torch.mean(self.ℓ_1_bc[sn] * self.ℓ_0_bc[sn][I, :] * (self.ℓ_0_bc[sn][J, :]**2 * self.σ[sn][J, :]**2 - submean.expand(M, 1)) * self.ε[sn][I, :]**2) / self.b[sn]**2
-        term11 = self.v_rbc[sn]**(-4) * mean11 * (-z)
-        
-        mean12 = torch.mean((self.ℓ_0_bc[sn][I, :]**2 * self.σ[sn][I, :]**2 - submean.expand(M, 1))**2) / self.b[sn]
-        term12 = self.v_rbc[sn]**(-4) * mean12 * (-z * (z**2 + 1)/8)
-        
-        q_1 = term1 + term2 + term3 + term4 + term5 + term6 + term7 + term8 + term9 + term10 + term11 + term12
-        return q_1
-    
-    def __get_q_2(self, sn: str, α=0.05):
-        z = torch.tensor(norm.ppf(1 - α / 2), dtype=self.dtype, device=self.device)
-        q_2 = - self.v_rbc[sn]**(-2) * z / 2
-        return q_2
-    
-    def __get_q_3(self, sn: str, α=0.05):
-        z = torch.tensor(norm.ppf(1 - α / 2), dtype=self.dtype, device=self.device)
-        mean3 = torch.mean(self.ℓ_0_bc[sn]**3 * self.ε[sn]**3) / self.b[sn]
-        q_3 = self.v_rbc[sn]**(-4) * mean3 * z**3 / 3
-        return q_3
-    
-    def __get_𝜇_3(self, sn: str):
-        𝛼_3 = self.e_3.T @ self.Γ_5_inv[sn] @ ((self.R_5[sn] * self.𝛿[sn]).T @ self.Y) / self.n
-        return 𝛼_3[0, 0]
-    
-    def __get_𝜂_bc(self, sn: str):
-        𝜂_bc = torch.sqrt(self.n * self.h[sn]) * self.h[sn]**3 * self.𝜇_3[sn] / factorial(3) *\
-            (1/self.n) * self.e_0.T @ self.Γ_1_inv[sn] @ (self.Λ_1_2[sn] - self.Λ_1[sn] @ self.e_2.T @ self.Γ_2_inv[sn] @ self.Λ_2_1[sn])
-        return 𝜂_bc[0, 0]
-    
-    def __get_bandwidth(self, tol = 0.001):
-        def obj(logh_np):
-            with torch.no_grad():
-                logh = torch.as_tensor(logh_np, dtype=self.dtype, device=self.device)
-                self.h['-'] = torch.exp(logh[0])
-                self.h['+'] = torch.exp(logh[1])
-                self.b = {'+': 1/self.ρ * self.h['+'], '-': 1/self.ρ * self.h['-']}
-                self.__build_matrices()
-                self.__build_edgeworth_terms()
-                self.𝜇_3 = {'+': self.__get_𝜇_3('+'), '-': self.__get_𝜇_3('-')}
-                𝜂_bc = {'+': self.__get_𝜂_bc('+'), '-': self.__get_𝜂_bc('-')}
-                q_1 = {'+': self.__get_q_1('+'), '-': self.__get_q_1('-')}
-                q_2 = {'+': self.__get_q_2('+'), '-': self.__get_q_2('-')}
-                q_3 = {'+': self.__get_q_3('+'), '-': self.__get_q_3('-')}
-                loss = (( (1/(self.n * self.h['+'])) * q_1['+'] + self.n * self.h['+']**7 * 𝜂_bc['+']**2 * q_2['+'] + self.h['+']**3 * 𝜂_bc['+'] * q_3['+'] )/self.n**(6/4))**2 +\
-                    (( (1/(self.n * self.h['-'])) * q_1['-'] + self.n * self.h['-']**7 * 𝜂_bc['-']**2 * q_2['-'] + self.h['-']**3 * 𝜂_bc['-'] * q_3['-'] )/self.n**(6/4))**2
-            return float(loss)
-
-        logh0 = np.array([self.logh['-'].item(), self.logh['+'].item()])
-        margin = np.log(2 * np.std(self.D.detach().cpu().numpy()))
-        bounds = [(logh0[0] - abs(margin), logh0[0] + abs(margin)), (logh0[1] - abs(margin), logh0[1] + abs(margin))]
-        res = scipy_minimize(obj, logh0, method='L-BFGS-B', jac='2-point', bounds=bounds,
-                             options={'ftol': tol**(2), 'gtol': tol, 'maxiter': 500, 'eps': 1e-4})
-        # nit<=1 means L-BFGS-B quit at the starting point without iterating; fall through to Nelder-Mead
-        if not res.success or res.nit <= 1:
-            res = scipy_minimize(obj, logh0, method='Nelder-Mead',
-                                 options={'xatol': tol, 'fatol': tol**(2), 'maxiter': 500})
-        res.x = torch.as_tensor(res.x, dtype=self.dtype, device=self.device)
-        return res
+    def __get_bandwidth(self):
+        # Trade-off bandwidths of Section 4.3 of Calonico, Cattaneo and Farrell (2020), computed side by side with the same four steps as the pdd class:
+        #   ĥ_TO,± = ((1 - 𝒲)/𝒲 · 4 z V̂²_± / (7 φ(z) max{B̂²_bc,±, ε_reg}))^{1/8} n^{-λ_TO},
+        # which is their Ĥ_TO with p = 1, ν = 0, since Q_RBC,2 = z φ(z) B²_BC / V_BC
+        with torch.no_grad():
+            # Step 1: pilot bandwidths c_n = C_K min{sd(D), IQR(D)/1.349} n^{-1/5} and b = c_n/ρ, on both sides
+            iqr = torch.quantile(self.D, 0.75) - torch.quantile(self.D, 0.25)
+            c_n = self.C_K * torch.minimum(torch.std(self.D), iqr / 1.349) * self.n**(-1/5)
+            self.h = {'+': c_n, '-': c_n}
+            self.b = {'+': c_n / self.ρ, '-': c_n / self.ρ}
+            self.__build_matrices()
+            # Step 2: third derivatives μ̂_±^(3)(0) from global fifth-order polynomial fits
+            self.μ_3 = {sn: self.__global_deriv3(sn) for sn in ('+', '-')}
+            # Step 3: variance components V̂_± and bias constants B̂_bc,± at (c_n, b)
+            self.V_pilot = {sn: self.v_rbc[sn]**2 for sn in ('+', '-')}
+            self.B_bc = self.__bias_bc(self.μ_3)
+            # Step 4: closed-form bandwidths, truncated at the range of D - d* on each side
+            z = norm.ppf(1 - self.alpha.item() / 2)
+            const = (1 - self.weight) / self.weight * 4 * z / (7 * norm.pdf(z))
+            Dm = self.D - self.cutoff
+            h = {}
+            for sn in ('+', '-'):
+                h_max = torch.max(torch.abs(Dm[(Dm >= 0) if sn == '+' else (Dm < 0)]))
+                h[sn] = torch.clamp((const * self.V_pilot[sn]**2 / torch.clamp(self.B_bc[sn]**2, min = self.reg))**(1/8) * self.n**(-self.rate), max = h_max)
+            status = all(torch.isfinite(h[sn]).item() and h[sn].item() > 0 for sn in ('+', '-'))
+        return h, status
 
     def fit(self):
         if type(self.custom_bandwidth) != type(None):
             self.h = {'-': self.custom_bandwidth[0], '+': self.custom_bandwidth[1]}
             status = True
         else:
-            bres = self.__get_bandwidth()
-            self.h = {'-': torch.exp(bres.x[0]), '+': torch.exp(bres.x[1])}
-            status = bres.success
+            self.h, status = self.__get_bandwidth()
         if not status:
-            warnings.warn('Bandwidth optimization did not converge.')
+            warnings.warn('Bandwidth selection returned a non-finite or zero bandwidth.')
+        Dm = self.D - self.cutoff
+        for sn in ('+', '-'):
+            h_max = torch.max(torch.abs(Dm[(Dm >= 0) if sn == '+' else (Dm < 0)]))
+            if self.h[sn] >= h_max * (1 - 1e-6):
+                warnings.warn(f"Bandwidth h{sn} reached the range of the data on that side; the estimated bias after correction is near zero.")
         self.b = {'+': 1/self.ρ * self.h['+'], '-': 1/self.ρ * self.h['-']}
         
         self.__build_matrices()

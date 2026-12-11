@@ -28,7 +28,8 @@ def main():
     dfin = pd.read_csv(f'{indir}/clean_data.csv', nrows = NROWS)
     Y, R = np.where(dfin.loc[:, 'cite_post'].values > 0, 1, 0), dfin.loc[:, 'speed_over']
     Z, W = dfin.loc[:, 'hf_share'].values, dfin.loc[:, 'cite_pre'].values
-
+    Z = Z - np.mean(Z)
+    
     with open(f'{outdir}/results.txt', 'w') as txt_res:
         # Placebo outcome
         model = rdd(np.where(W > 0, 1, 0), R, cutoff = 9.5, bandwidth = [5, 5])

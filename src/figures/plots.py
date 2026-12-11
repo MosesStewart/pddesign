@@ -73,9 +73,9 @@ def plot_res(rres, pres, Y, R, cutoff = 0, offset = 2.5, cap = 0.4, bins = False
     fig, ax = plt.subplots()
     if bins:
         xb, yb = _binned_means(R, Y, cutoff, bw_neg, bw_pos, nbins=nbins)
-        ax.scatter(xb, yb, s=25, edgecolors ='#aaaaaa', facecolors = 'none', zorder=5, alpha = 0.4)
+        ax.scatter(xb, yb, s=25, edgecolors ='#aaaaaa', facecolors = 'none', zorder=0, alpha = 0.4)
     elif not bins:
-        ax.scatter(R, Y, s = 5, c = '#f2f3f4', zorder = 5)
+        ax.scatter(R, Y, s = 5, c = '#f2f3f4', zorder = 0)
     ax.plot(x1, rres.predict(x1), color='#7393b3', label='RDD', linewidth=2, zorder = 1)
     ax.plot(x2, rres.predict(x2), color='#7393b3', linewidth=2, zorder = 1)
     ax.plot(x1, pres.predict(x1), color='#424952', label='PDD', linewidth=2, zorder = 1)
@@ -114,9 +114,9 @@ def plot_rdd(res, Y, R, cutoff = 0, offset = 2.5, cap = 0.4, bins = False, stop 
     fig, ax = plt.subplots()
     if bins:
         xb, yb = _binned_means(R, Y, cutoff, bw_neg, bw_pos, nbins=nbins)
-        ax.scatter(xb, yb, s=25, edgecolors ='#aaaaaa', facecolors = 'none', zorder=5, alpha = 0.4)
+        ax.scatter(xb, yb, s=25, edgecolors ='#aaaaaa', facecolors = 'none', zorder=0, alpha = 0.4)
     elif not bins:
-        ax.scatter(R, Y, s = 5, c = '#f2f3f4', zorder = 5)
+        ax.scatter(R, Y, s = 5, c = '#f2f3f4', zorder = 0)
     ax.plot(x1, res.predict(x1), color='#7393b3', label='RDD', linewidth=2, zorder = 1)
     ax.plot(x2, res.predict(x2), color='#7393b3', linewidth=2, zorder = 1)
 
